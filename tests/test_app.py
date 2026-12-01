@@ -160,7 +160,7 @@ def test_per_episode_pairs_each_episode_with_its_rebroadcast(client, library):
     assert [f["episode"] for f in data["files"]] == [1, 1, 2, 2]
     # Two files on one episode is normal here, and must never block the plan.
     assert data["ok"] is True
-    assert data["notes"] == ["Episode 01 has 2 files", "Episode 02 has 2 files"]
+    assert data["notes"] == ["Episodes 01-02 have 2 files each"]
 
 
 def test_episodes_per_file_reaches_the_target_names(client, library):
@@ -213,6 +213,51 @@ def test_a_typed_name_replaces_just_that_row(client, library):
     assert data["files"][0]["target_name"] == "Something Else.mp4"
     assert data["files"][1]["target_name"].endswith("S01E02 - {}.mp4".format(TIMECODES[1]))
     assert data["ok"] is True
+
+
+def test_a_typed_episode_number_reaches_the_notes_and_the_row(client, library):
+    """The real case: airings per episode is 2, but one episode aired only
+    once. Hand-typing the rows after it used to leave the notes reporting the
+    old pairing, because they counted the derived numbers, not the typed ones."""
+    _, season = library
+    names = ["Nagatan and Aoto (2026) - {}.mp4".format(tc) for tc in TIMECODES]
+    _, before = get_plan(client, path=str(season), per_episode=2)
+    assert before["notes"] == ["Episodes 01-02 have 2 files each"]
+
+    # Episode 1 aired once: rows 2-4 are really E02, E02, E03.
+    typed = {
+        names[1]: "Nagatan and Aoto (2026) - S01E02 - {}.mp4".format(TIMECODES[1]),
+        names[3]: "Nagatan and Aoto (2026) - S01E03 - {}.mp4".format(TIMECODES[3]),
+    }
+    _, data = get_plan(client, path=str(season), per_episode=2, name_overrides=typed)
+    assert [f["episode"] for f in data["files"]] == [1, 2, 2, 3]
+    assert data["notes"] == ["Episode 01 has 1 file", "Episode 03 has 1 file",
+                             "Episode 02 has 2 files"]
+    assert data["ok"] is True
+
+
+def test_a_typed_span_and_an_unmarked_retitle(client, library):
+    _, season = library
+    names = ["Nagatan and Aoto (2026) - {}.mp4".format(tc) for tc in TIMECODES]
+    typed = {
+        names[0]: "Nagatan and Aoto (2026) - S01E01-E02 - {}.mp4".format(TIMECODES[0]),
+        names[1]: "Something Else.mp4",          # no marker: keeps derived E02
+    }
+    _, data = get_plan(client, path=str(season), name_overrides=typed)
+    rows = [(f["episode"], f["episode_end"]) for f in data["files"]]
+    assert rows[0] == (1, 2)
+    assert rows[1] == (2, 2)
+    # Not cascaded: only an anchor moves the rows after it.
+    assert rows[2:] == [(3, 3), (4, 4)]
+
+
+def test_a_rejected_typed_name_does_not_change_the_episode(client, library):
+    _, season = library
+    first = "Nagatan and Aoto (2026) - {}.mp4".format(TIMECODES[0])
+    _, data = get_plan(client, path=str(season),
+                       name_overrides={first: "Nagatan and Aoto (2026) - S01E09.mkv"})
+    assert data["files"][0]["issues"]                    # extension changed
+    assert data["files"][0]["episode"] == 1
 
 
 def test_a_typed_name_cannot_contain_a_path_separator(client, library):

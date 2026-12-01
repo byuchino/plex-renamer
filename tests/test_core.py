@@ -256,7 +256,8 @@ def test_per_episode_flows_through_build_plan():
                            year="2026", season=1, per_episode=2)
     assert [f.episode for f in plan.files] == [1, 1, 2, 2]
     assert plan.ok
-    assert plan.notes == ["Episode 01 has 2 files", "Episode 02 has 2 files"]
+    # The expected pairs collapse into one line; only exceptions get their own.
+    assert plan.notes == ["Episodes 01-02 have 2 files each"]
 
 
 def test_distinct_episode_numbers_are_clean():
@@ -828,3 +829,47 @@ def test_season_rename_state(folder, season, exists, ok):
 def test_season_rename_state_names_the_folder_that_is_in_the_way():
     _, reason = core.season_rename_state("Season 2026", 1, True)
     assert "Season 01" in reason
+
+
+# ── Episode-group notes with airings per episode above 1 ──────────────────
+
+def _paired_plan(n, **kw):
+    fs = [SEASON_DIR / "Show (2026) - 2026-01-{:02d} 00 00 00.mp4".format(i)
+          for i in range(1, n + 1)]
+    return fs, core.build_plan(season_dir=SEASON_DIR, entries=fs, show_name="Show",
+                               year="2026", season=1, per_episode=2, **kw)
+
+
+def test_a_single_airing_is_named_not_just_missing_from_the_list():
+    """The real case: episode 3 aired once, and the row after it was anchored
+    to 4. That fix used to show only as a line missing from a column of
+    'Episode NN has 2 files'; now the exception is the line that appears."""
+    fs, _ = _paired_plan(10)
+    _, plan = _paired_plan(10, anchors={fs[5].name: 4})
+    assert [f.episode for f in plan.files] == [1, 1, 2, 2, 3, 4, 4, 5, 5, 6]
+    assert plan.notes == ["Episode 03 has 1 file", "Episode 06 has 1 file",
+                          "Episodes 01-02, 04-05 have 2 files each"]
+    assert plan.ok                                   # still never blocking
+
+
+def test_too_many_airings_on_one_episode_is_named_too():
+    fs, _ = _paired_plan(5)
+    _, plan = _paired_plan(5, anchors={fs[2].name: 1})
+    assert [f.episode for f in plan.files] == [1, 1, 1, 1, 2]
+    assert plan.notes == ["Episode 01 has 4 files", "Episode 02 has 1 file"]
+
+
+def test_already_numbered_singles_are_not_exceptions():
+    """Airings per episode groups only the undated run; a numbered file on its
+    own is normal, so it must not light up as an odd one out."""
+    fs = [SEASON_DIR / "Show (2026) - S01E01.mp4",
+          SEASON_DIR / "Show (2026) - 2026-01-01 00 00 00.mp4",
+          SEASON_DIR / "Show (2026) - 2026-01-02 00 00 00.mp4"]
+    plan = core.build_plan(season_dir=SEASON_DIR, entries=fs, show_name="Show",
+                           year="2026", season=1, per_episode=2)
+    assert [f.episode for f in plan.files] == [1, 2, 2]
+    assert plan.notes == ["Episode 02 has 2 files"]
+
+
+def test_episode_ranges():
+    assert core._episode_ranges([1, 2, 4, 5, 6, 9]) == "01-02, 04-06, 09"

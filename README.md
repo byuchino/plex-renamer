@@ -64,6 +64,14 @@ share one number (`2` gives 1,1,2,2,3,3…). **Several files on one episode is n
 never blocks a rename**; they cannot clash on disk because the timecode stays in the
 filename. It is reported as a neutral note so the grouping stays visible.
 
+With airings per episode above 1, a full group is the expected case, so the notes lead
+with the **exceptions** — `Episode 03 has 1 file` (a single airing, or a re-broadcast not
+yet recorded), `Episode 07 has 3 files` — and collapse the rest into one line,
+`Episodes 01-02, 04-08 have 2 files each`. Listing every pair individually buried the one
+that mattered: a correctly anchored single airing showed up only as a line *missing* from
+a long column. A lone already-numbered file is not an exception, since airings per
+episode only groups the undated run. At 1 airing per episode the notes are unchanged.
+
 Real folders are not always uniform: one series pairs every week (16 files, 8 episodes,
 zero corrections needed), another airs weekly singles for a while before pairing starts.
 An anchor always begins a fresh group, so a change of rhythm costs one pick rather than
@@ -169,6 +177,11 @@ filesystem fact.
 Defaulted **off**: it changes where unrenamed files end up, which should not happen
 unasked. The general move-don't-rename rule above is unchanged — this is a narrow
 opt-in beside it, not a replacement.
+
+**A hand-typed name carries its own episode number.** If it contains an `S01E03` marker
+(or a span), that is the row's episode for the notes and the Ep button, since it is what
+lands on disk. It changes that row only — cascading is what the episode picker is for —
+and a name without a marker keeps the derived number.
 
 **A hand-typed name that drops the source tail is warned about, never blocked.** Every
 derived name keeps the tail byte-for-byte, so an edited row is the only place in the tool

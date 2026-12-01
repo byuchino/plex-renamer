@@ -731,6 +731,16 @@ def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
             # still shows a sane target next to the reason it was rejected.
             if not override_issues:
                 name = typed.strip()
+                # The typed name is what lands on disk, so its episode marker
+                # is the row's episode: the notes ("Episode 02 has 2 files")
+                # and the Ep button must describe it, not the derived number
+                # it replaced. Hand-fixing a missed re-broadcast left the notes
+                # reporting the old pairing. Not cascaded — only anchors do
+                # that — and a name without a marker keeps the derived number.
+                typed_file = classify(dest_dir / name)
+                if typed_file is not None and typed_file.kind == EPISODIC:
+                    episode = typed_file.episode
+                    episode_end = typed_file.episode + typed_file.span - 1
         pf = PlannedFile(source=path, episode=episode, target=dest_dir / name,
                          kind=f.kind, episode_end=episode_end)
         pf.issues.extend(override_issues)
@@ -750,6 +760,7 @@ def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
                 sum(1 for x in files if x.kind == EPISODIC and x.season == bad),
                 pad(bad), pad(season)))
 
+    _note_episode_groups(plan, per_episode)
     _check_collisions(plan)
 
 
@@ -798,30 +809,76 @@ def order_moves(moves: Sequence[Tuple[Path, Path]]) -> List[Tuple[Path, Path]]:
     return out
 
 
-def _check_collisions(plan: Plan) -> None:
-    """Everything that would make this set of moves wrong, caught before
-    anything moves — discovering it halfway through is how you end up with a
-    half-renamed season."""
-    # Several files on one episode is NORMAL here, not an error: most Hawaii
-    # series air an episode and re-broadcast it the next day, and Plex records
-    # both. The two recordings are the same episode, distinguished only by
-    # their timecodes — which stay in the filename, so they never collide on
-    # disk. Reported as a neutral note so the grouping is visible while
-    # numbering a season, and deliberately not as an issue: blocking here
-    # would reject the correct plan for an entire library.
-    #
-    # A multi-episode file counts against every episode it covers, so a partial
-    # overlap ('E01-E02' beside 'E02-E03') is as visible as an exact duplicate.
-    # Still a note: the timecodes differ, so nothing collides on disk.
+def _episode_ranges(episodes: Sequence[int]) -> str:
+    """[1, 2, 4, 5, 6] -> '01-02, 04-06'."""
+    out: List[str] = []
+    eps = sorted(episodes)
+    i = 0
+    while i < len(eps):
+        j = i
+        while j + 1 < len(eps) and eps[j + 1] == eps[j] + 1:
+            j += 1
+        out.append(pad(eps[i]) if i == j else "{}-{}".format(pad(eps[i]), pad(eps[j])))
+        i = j + 1
+    return ", ".join(out)
+
+
+def _note_episode_groups(plan: Plan, per_episode: int = 1) -> None:
+    """How many files each episode has, as neutral notes.
+
+    Several files on one episode is NORMAL here, not an error: most Hawaii
+    series air an episode and re-broadcast it the next day, and Plex records
+    both. The two recordings are the same episode, distinguished only by their
+    timecodes — which stay in the filename, so they never collide on disk.
+    Notes, deliberately not issues: blocking here would reject the correct
+    plan for an entire library.
+
+    A multi-episode file counts against every episode it covers, so a partial
+    overlap ('E01-E02' beside 'E02-E03') is as visible as an exact duplicate.
+
+    With airings per episode above 1, a full group is the EXPECTED case and the
+    exceptions are what matter. Listing every pair individually buried them: a
+    correctly anchored single airing showed up only as one line missing from a
+    long column of 'Episode NN has 2 files'. So the odd ones out get a line
+    each, first — fewer files than expected (a missed or not-yet-aired
+    re-broadcast, or an episode that genuinely aired once) and more — and the
+    expected groups collapse into one summary line. An under-full group is only
+    reported when it holds a recording: already-numbered files are not grouped
+    by airings per episode, so a single one of those is nothing unusual.
+    """
     by_episode: Dict[int, List[PlannedFile]] = {}
     for pf in plan.files:
         for ep in pf.episodes:
             by_episode.setdefault(ep, []).append(pf)
+
+    if per_episode <= 1:
+        for episode in sorted(by_episode):
+            group = by_episode[episode]
+            if len(group) > 1:
+                plan.notes.append("Episode {} has {} files".format(pad(episode), len(group)))
+        return
+
+    expected: List[int] = []
     for episode in sorted(by_episode):
         group = by_episode[episode]
-        if len(group) > 1:
-            plan.notes.append("Episode {} has {} files".format(pad(episode), len(group)))
+        n = len(group)
+        if n == per_episode:
+            expected.append(episode)
+        elif n > per_episode or any(pf.kind == TIMECODE for pf in group):
+            plan.notes.append("Episode {} has {} file{}".format(
+                pad(episode), n, "" if n == 1 else "s"))
+    if len(expected) == 1:
+        plan.notes.append("Episode {} has {} files".format(
+            pad(expected[0]), per_episode))
+    elif expected:
+        plan.notes.append("Episodes {} have {} files each".format(
+            _episode_ranges(expected), per_episode))
 
+
+def _check_collisions(plan: Plan) -> None:
+    """Everything that would make this set of moves wrong, caught before
+    anything moves — discovering it halfway through is how you end up with a
+    half-renamed season."""
     seen: Dict[Path, PlannedFile] = {}
     for pf in plan.files:
         other = seen.get(pf.target)

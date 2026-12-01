@@ -9,7 +9,7 @@ the operational facts that are not derivable from the code.
 ## Status
 
 Phases 1 through 5 are complete: **installed as `plex-renamer.service` on the VM and able
-to move real files.** 299 tests.
+to move real files.** 306 tests.
 
 Phase 5 (merge into another show folder, see below) is deployed (2026-12-01). The sweep
 came back **byte-identical** against the pre-Phase-5 commit over all 606 season folders:
@@ -234,7 +234,7 @@ One pre-existing naming misfire is **fixed**; one remains. Neither was caught by
 
 | | |
 |---|---|
-| Tests | `.venv/bin/python -m pytest tests -q` (299 passing) |
+| Tests | `.venv/bin/python -m pytest tests -q` (306 passing) |
 | Push | `GIT_SSH_COMMAND='ssh -F ~/.ssh/config' git push` — remote uses the **`github-byuchino`** alias; `byuchino` is not this machine's default GitHub account |
 | VM | `ssh handbrake-vm` (`brian@192.168.254.206`), **Python 3.8.10** |
 | Roots | `/mnt/bama/volume1/TV Shows`, `/mnt/bama/volume1/Videos/KIKU` — both on the home NAS |

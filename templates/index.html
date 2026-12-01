@@ -577,12 +577,20 @@ function epLabel(f) {
 function render(data) {
   // Fill the form from the server's own resolution, so first load and every
   // later response agree about what the inputs are.
-  document.getElementById("f-show").value = data.inputs.show_name || "";
-  document.getElementById("f-year").value = data.inputs.year || "";
-  document.getElementById("f-id").value = data.inputs.ident || "";
-  document.getElementById("f-season").value = data.inputs.season;
-  document.getElementById("f-per").value = data.inputs.per_episode;
-  document.getElementById("f-epf").value = data.inputs.episodes_per_file;
+  //
+  // Except the field being typed in: the server strips whitespace, so writing
+  // its answer back mid-typing ate the space after "Star" before the next word
+  // arrived. The field re-syncs from the plan that leaving it triggers (onchange).
+  function fill(id, value) {
+    const el = document.getElementById(id);
+    if (el !== document.activeElement) el.value = value;
+  }
+  fill("f-show", data.inputs.show_name || "");
+  fill("f-year", data.inputs.year || "");
+  fill("f-id", data.inputs.ident || "");
+  fill("f-season", data.inputs.season);
+  fill("f-per", data.inputs.per_episode);
+  fill("f-epf", data.inputs.episodes_per_file);
   document.getElementById("f-renamedir").checked = data.inputs.rename_show_dir;
   const radio = document.querySelector('input[name=idsrc][value="' + data.inputs.ident_source + '"]');
   if (radio) radio.checked = true;
@@ -998,7 +1006,9 @@ async function loadRunDetail(run) {
 // ── Wiring ─────────────────────────────────────────────────────────────────
 
 ["f-show", "f-year", "f-id", "f-season", "f-per", "f-epf"].forEach(function (id) {
-  document.getElementById(id).oninput = replan;
+  const el = document.getElementById(id);
+  el.oninput = replan;
+  el.onchange = replan;   // on leaving the field, so render() can normalise it
 });
 document.querySelectorAll('input[name=idsrc]').forEach(function (r) { r.onchange = replan; });
 document.getElementById("f-renamedir").onchange = replan;

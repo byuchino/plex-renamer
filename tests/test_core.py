@@ -411,8 +411,22 @@ def test_undated_recordings_continue_after_the_episodes_that_exist():
 
 
 def test_per_episode_groups_only_the_undated_run():
+    """Numbered files never pair with each other. The one exception is the
+    fill: the first recording after them completes the LAST numbered episode's
+    group when it is short — a pair split across two rename batches."""
     mixed = episodic(1, 2) + files(4)
-    assert starts(core.assign_episodes(mixed, {}, per_episode=2)) == [1, 2, 3, 3, 4, 4]
+    assert starts(core.assign_episodes(mixed, {}, per_episode=2)) == [1, 2, 2, 3, 3, 4]
+
+
+def test_the_fill_does_nothing_when_the_last_group_is_full_or_at_one_airing():
+    full = episodic(1, 1, 2, 2) + files(2)
+    assert starts(core.assign_episodes(full, {}, per_episode=2)) == [1, 1, 2, 2, 3, 3]
+    assert starts(core.assign_episodes(episodic(1, 2) + files(2), {})) == [1, 2, 3, 4]
+
+
+def test_an_anchor_on_the_first_recording_overrides_the_fill():
+    fs = episodic(1, 2) + files(2)
+    assert starts(core.assign_episodes(fs, {fs[2].name: 3}, per_episode=2)) == [1, 2, 3, 3]
 
 
 def test_an_explicit_anchor_moves_one_numbered_file_and_no_others():
@@ -863,12 +877,14 @@ def test_already_numbered_singles_are_not_exceptions():
     """Airings per episode groups only the undated run; a numbered file on its
     own is normal, so it must not light up as an odd one out."""
     fs = [SEASON_DIR / "Show (2026) - S01E01.mp4",
+          SEASON_DIR / "Show (2026) - S01E02.mp4",
           SEASON_DIR / "Show (2026) - 2026-01-01 00 00 00.mp4",
           SEASON_DIR / "Show (2026) - 2026-01-02 00 00 00.mp4"]
     plan = core.build_plan(season_dir=SEASON_DIR, entries=fs, show_name="Show",
                            year="2026", season=1, per_episode=2)
-    assert [f.episode for f in plan.files] == [1, 2, 2]
-    assert plan.notes == ["Episode 02 has 2 files"]
+    # E02 is filled by the first recording; E01 stays a lone numbered file.
+    assert [f.episode for f in plan.files] == [1, 2, 2, 3]
+    assert plan.notes == ["Episode 03 has 1 file", "Episode 02 has 2 files"]
 
 
 def test_episode_ranges():

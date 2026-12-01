@@ -9,7 +9,7 @@ the operational facts that are not derivable from the code.
 ## Status
 
 Phases 1 through 5 are complete: **installed as `plex-renamer.service` on the VM and able
-to move real files.** 306 tests.
+to move real files.** 316 tests.
 
 Phase 5 (merge into another show folder, see below) is deployed (2026-12-01). The sweep
 came back **byte-identical** against the pre-Phase-5 commit over all 606 season folders:
@@ -133,6 +133,33 @@ defaulted off. Facts worth not rediscovering:
 - **The sweep came back byte-identical** against `HEAD` over all 603 season folders
   (499 no-op, 55 proposing changes, 49 with no renameable files). Inert unless opted into.
 
+## Second batches and the fill (added 2026-12-01)
+
+- **A second batch used to restart at E01, silently.** Files moving into an existing
+  `Season <nn>` were numbered from the browsed folder alone; the timecodes differ, so no
+  name collided, `ok` was true and the notes were empty. Now `app.py` plans twice: once to
+  learn `season_dir_target`, and — if that is an existing folder other than the browsed
+  one — again with its file names as `target_entries`. Two passes on purpose: the target
+  is decided in `core` alone. A folder renamed in place is its own target and gets no
+  second pass (otherwise its numbered files would count twice).
+- **The fill (user decision (a)):** with airings per episode > 1, the first recording
+  after the last numbered episode completes that episode's group if it is short. This
+  also changed the **mixed-folder** case, which used to start fresh after numbered files —
+  deliberately, for consistency; the two old tests that pinned "start fresh" were updated.
+  Inert at airings per episode = 1, which is what the sweep runs.
+- **The sweep came back byte-identical** (2026-12-01, 503 no-op / 54 changes / 49 no
+  files) — not because the change is a no-op but because the shape does not exist in the
+  library yet: no show has a `Season YYYY` beside a real season folder, so nothing takes
+  the second pass. It is proven by tests only (`test_merge.py`, second-batch section)
+  until a real second batch happens. If the sweep ever differs here, the folders that
+  differ must be ones whose target season folder already exists; any other is a bug.
+- **Overwrite protection, stated precisely:** three guards (plan-time issue, pre-flight
+  refusal, per-op `exists()` before `os.rename`) and never `os.replace`. The remaining gap
+  is the microseconds between the last `exists()` and `os.rename`, which on POSIX does
+  replace a file. `renameat2(RENAME_NOREPLACE)` would close it but is not in Python 3.8's
+  stdlib and is untested on these NFS mounts. Pinned by
+  `test_a_target_that_appears_after_preflight_is_never_overwritten`.
+
 ## Merging into another show folder (Phase 5, built 2026-12-01)
 
 "Merge into show folder" moves a season into an existing **sibling** show folder. README has
@@ -234,7 +261,7 @@ One pre-existing naming misfire is **fixed**; one remains. Neither was caught by
 
 | | |
 |---|---|
-| Tests | `.venv/bin/python -m pytest tests -q` (306 passing) |
+| Tests | `.venv/bin/python -m pytest tests -q` (316 passing) |
 | Push | `GIT_SSH_COMMAND='ssh -F ~/.ssh/config' git push` — remote uses the **`github-byuchino`** alias; `byuchino` is not this machine's default GitHub account |
 | VM | `ssh handbrake-vm` (`brian@192.168.254.206`), **Python 3.8.10** |
 | Roots | `/mnt/bama/volume1/TV Shows`, `/mnt/bama/volume1/Videos/KIKU` — both on the home NAS |

@@ -519,6 +519,16 @@ def assign_episodes(files: Sequence[SourceFile], anchors: Dict[str, int],
     past the whole span. Without that, the file after an existing 'S01E01-E02'
     would be numbered E02: the implicit anchor would be off by one for every
     row below a double episode.
+
+    A recording that follows numbered files first FILLS the last numbered
+    episode's group if it is short. With two airings per episode, a season
+    renamed in two batches can split a pair — 4a renamed with the first batch,
+    4b recorded afterwards — and the first new recording is 4b, so it is E04,
+    not E05 (user decision, 2026-12-01). Only the last numbered episode, only
+    when it holds a single-width span matching episodes_per_file, and only
+    with airings per episode above 1, so nothing changes at the default of 1.
+    It is a guess either way — 4b may never have recorded at all — and the
+    notes show which way it went ("Episode 04 has 2 files").
     """
     per_episode = max(1, per_episode)
     episodes_per_file = max(1, episodes_per_file)
@@ -526,6 +536,10 @@ def assign_episodes(files: Sequence[SourceFile], anchors: Dict[str, int],
     current = 1
     span = episodes_per_file
     used = 0
+    # Files on each numbered episode seen so far, and the last one, for the fill.
+    numbered: Dict[int, int] = {}
+    last_numbered: Optional[Tuple[int, int]] = None   # (episode, span)
+    prev_numbered = False
     for f in files:
         explicit = f.name in anchors
         if explicit:
@@ -536,12 +550,20 @@ def assign_episodes(files: Sequence[SourceFile], anchors: Dict[str, int],
             current = f.episode
             span = f.span
             used = 0
+            numbered[current] = numbered.get(current, 0) + 1
+            last_numbered = (current, span)
         else:
             span = episodes_per_file
+            if (prev_numbered and per_episode > 1 and last_numbered is not None
+                    and last_numbered[1] == episodes_per_file
+                    and numbered[last_numbered[0]] < per_episode):
+                current = last_numbered[0]
+                used = numbered[current]
+        prev_numbered = f.kind == EPISODIC and not explicit
         out.append((current, current + span - 1))
         used += 1
         # A numbered file never shares its number with the next file by way of
-        # grouping; only the undated run does that.
+        # grouping; only the undated run does that (and the fill above).
         if used >= per_episode or (f.kind == EPISODIC and not explicit):
             current += span
             used = 0
@@ -608,7 +630,8 @@ def build_plan(season_dir: Path,
                rename_season_dir: bool = False,
                name_overrides: Optional[Dict[str, str]] = None,
                dest_show_dir: Optional[Path] = None,
-               dest_entries: Sequence[str] = ()) -> Plan:
+               dest_entries: Sequence[str] = (),
+               target_entries: Sequence[str] = ()) -> Plan:
     """The whole proposal, as data. Reads nothing from disk except the listing
     it is given, so it is fully testable without a media library.
 
@@ -623,6 +646,13 @@ def build_plan(season_dir: Path,
     destination keeps its own name, so rename_show_dir does not apply and is
     ignored. Confinement and same-filesystem checks are app.py's and
     execute.py's: they need the disk.
+
+    target_entries is the file names already in the season folder the files
+    are moving INTO, when that is an existing folder other than this one. Its
+    numbered files for this season are not renamed; they are context, so a
+    second batch continues after the first instead of restarting at E01.
+    app.py supplies it on a second pass, once this function has said where the
+    target is — so the target is decided in exactly one place.
     """
     plan = Plan()
     files, plan.skipped = collect_files(entries)
@@ -633,7 +663,8 @@ def build_plan(season_dir: Path,
         return _build_merge_plan(plan, files, season_dir, dest_show_dir,
                                  dest_entries, show_name, year, season, anchors,
                                  per_episode, episodes_per_file,
-                                 rename_season_dir, name_overrides)
+                                 rename_season_dir, name_overrides,
+                                 target_entries)
 
     show_dir = season_dir.parent
     # Files move into a correctly-named season folder rather than the folder
@@ -664,7 +695,7 @@ def build_plan(season_dir: Path,
             show_name, year, ident, ident_source)
 
     _plan_files(plan, files, show_name, year, season, anchors, per_episode,
-                episodes_per_file, name_overrides)
+                episodes_per_file, name_overrides, target_entries)
     return plan
 
 
@@ -673,7 +704,8 @@ def _build_merge_plan(plan: Plan, files: List[SourceFile], season_dir: Path,
                       show_name: str, year: Optional[str], season: int,
                       anchors: Optional[Dict[str, int]], per_episode: int,
                       episodes_per_file: int, rename_season_dir: bool,
-                      name_overrides: Optional[Dict[str, str]]) -> Plan:
+                      name_overrides: Optional[Dict[str, str]],
+                      target_entries: Sequence[str] = ()) -> Plan:
     """build_plan for a merge into an existing show folder.
 
     Two shapes, mirroring the non-merge ones:
@@ -695,7 +727,7 @@ def _build_merge_plan(plan: Plan, files: List[SourceFile], season_dir: Path,
         plan.season_dir_target = pick_season_dir(dest_show_dir, season,
                                                  dest_entries)
     _plan_files(plan, files, show_name, year, season, anchors, per_episode,
-                episodes_per_file, name_overrides)
+                episodes_per_file, name_overrides, target_entries)
     return plan
 
 
@@ -703,7 +735,8 @@ def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
                 year: Optional[str], season: int,
                 anchors: Optional[Dict[str, int]], per_episode: int,
                 episodes_per_file: int,
-                name_overrides: Optional[Dict[str, str]]) -> None:
+                name_overrides: Optional[Dict[str, str]],
+                target_entries: Sequence[str] = ()) -> None:
     """The per-file half of build_plan, shared by the merge and non-merge
     shapes: they differ only in where the season folder is."""
     if not show_name.strip():
@@ -716,7 +749,23 @@ def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
     overrides = name_overrides or {}
     dest_dir = plan.season_dir_target
     mismatched_seasons = set()
-    spans = assign_episodes(files, anchors or {}, per_episode, episodes_per_file)
+    existing = _existing_episodes(dest_dir, target_entries, season)
+    if existing:
+        plan.notes.append(
+            "{} already has {} numbered file(s) for season {} (E{}); numbering "
+            "continues after them.".format(
+                dest_dir.name, len(existing), season,
+                _episode_ranges(sorted({e for f in existing
+                                        for e in range(f.episode, f.episode + f.span)}))
+                .replace(", ", ", E")))
+    # The existing files take part in the numbering as implicit anchors and are
+    # then dropped: they are not this plan's to rename.
+    combined = sorted(list(files) + existing, key=sort_key)
+    own = set(id(f) for f in files)
+    numbered = assign_episodes(combined, anchors or {}, per_episode,
+                               episodes_per_file)
+    spans = [sp for f, sp in zip(combined, numbered) if id(f) in own]
+    files = [f for f in combined if id(f) in own]
     for f, (episode, episode_end) in zip(files, spans):
         path = f.path
         name = build_target_name(show_name, year, season, episode, f.tail_raw,
@@ -760,7 +809,7 @@ def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
                 sum(1 for x in files if x.kind == EPISODIC and x.season == bad),
                 pad(bad), pad(season)))
 
-    _note_episode_groups(plan, per_episode)
+    _note_episode_groups(plan, per_episode, existing)
     _check_collisions(plan)
 
 
@@ -823,7 +872,28 @@ def _episode_ranges(episodes: Sequence[int]) -> str:
     return ", ".join(out)
 
 
-def _note_episode_groups(plan: Plan, per_episode: int = 1) -> None:
+def _existing_episodes(target: Optional[Path], names: Sequence[str],
+                       season: int) -> List[SourceFile]:
+    """The numbered files for `season` already in the target season folder.
+
+    Another season's files misfiled there, and anything without a marker, are
+    ignored: only same-season episode numbers say where a new batch continues.
+    """
+    if target is None:
+        return []
+    out: List[SourceFile] = []
+    for name in names:
+        p = target / name
+        if p.suffix.lower() not in VIDEO_SUFFIXES:
+            continue
+        f = classify(p)
+        if f is not None and f.kind == EPISODIC and f.season == season:
+            out.append(f)
+    return out
+
+
+def _note_episode_groups(plan: Plan, per_episode: int = 1,
+                         existing: Sequence[SourceFile] = ()) -> None:
     """How many files each episode has, as neutral notes.
 
     Several files on one episode is NORMAL here, not an error: most Hawaii
@@ -846,10 +916,15 @@ def _note_episode_groups(plan: Plan, per_episode: int = 1) -> None:
     reported when it holds a recording: already-numbered files are not grouped
     by airings per episode, so a single one of those is nothing unusual.
     """
-    by_episode: Dict[int, List[PlannedFile]] = {}
+    # Kinds per episode: this plan's files, plus the numbered files already in
+    # the target folder, so a second batch's notes describe the whole season.
+    by_episode: Dict[int, List[str]] = {}
     for pf in plan.files:
         for ep in pf.episodes:
-            by_episode.setdefault(ep, []).append(pf)
+            by_episode.setdefault(ep, []).append(pf.kind)
+    for f in existing:
+        for ep in range(f.episode, f.episode + f.span):
+            by_episode.setdefault(ep, []).append(EPISODIC)
 
     if per_episode <= 1:
         for episode in sorted(by_episode):
@@ -864,7 +939,7 @@ def _note_episode_groups(plan: Plan, per_episode: int = 1) -> None:
         n = len(group)
         if n == per_episode:
             expected.append(episode)
-        elif n > per_episode or any(pf.kind == TIMECODE for pf in group):
+        elif n > per_episode or TIMECODE in group:
             plan.notes.append("Episode {} has {} file{}".format(
                 pad(episode), n, "" if n == 1 else "s"))
     if len(expected) == 1:

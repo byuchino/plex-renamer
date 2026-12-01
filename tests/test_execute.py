@@ -668,3 +668,25 @@ def test_a_per_file_failure_is_logged_individually(tree, undo_dir, caplog, monke
     assert not result.ok
     assert "simulated NFS hiccup" in caplog.text
     assert "FAILED" in caplog.text
+
+
+def test_a_target_that_appears_after_preflight_is_never_overwritten(tree, undo_dir,
+                                                                    monkeypatch):
+    """The last guard: pre-flight passed, then a file appeared at one target.
+    That one rename fails and both files survive; it is never replaced."""
+    root, season = tree
+    plan = make_plan(season)
+    victim_target = plan.moves[0][1]
+    real_preflight = execute.preflight
+
+    def preflight_then_race(p, roots):
+        problems = real_preflight(p, roots)
+        victim_target.parent.mkdir(parents=True, exist_ok=True)
+        victim_target.write_text("someone else's file")
+        return problems
+
+    monkeypatch.setattr(execute, "preflight", preflight_then_race)
+    result = execute.execute_plan(plan, [root], undo_dir)
+    assert victim_target.read_text() == "someone else's file"
+    assert plan.moves[0][0].exists()                      # the source stayed put
+    assert any("already exists" in (o.error or "") for o in result.ops)

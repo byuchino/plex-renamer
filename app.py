@@ -245,7 +245,7 @@ def _plan_from_payload(cfg: Config,
     # The destination keeps its own name; renaming it is not part of a merge.
     rename_show_dir = bool(payload.get("rename_show_dir")) and dest is None
 
-    plan = core.build_plan(
+    build = dict(
         season_dir=season_dir,
         entries=entries,
         show_name=show_name,
@@ -262,6 +262,17 @@ def _plan_from_payload(cfg: Config,
         dest_show_dir=dest,
         dest_entries=dest_entries,
     )
+    plan = core.build_plan(**build)
+    # A second batch for a season that was already renamed: the files are
+    # going into an existing season folder, so number them after what is
+    # already there instead of restarting at E01 — which collides with nothing
+    # on disk (the timecodes differ) and would pass every check silently.
+    # Two passes so that where the target IS stays decided in core alone.
+    target = plan.season_dir_target
+    if target is not None and target != season_dir and target.is_dir():
+        plan = core.build_plan(
+            target_entries=[p.name for p in _dir_entries(target) if not p.is_dir()],
+            **build)
     # Hard refusal, never a copy: a rename across devices fails with EXDEV,
     # and the fallback would be copying multi-GB recordings. Each root is one
     # export today, so this is a guard for a mount appearing inside one later.

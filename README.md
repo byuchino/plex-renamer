@@ -126,7 +126,12 @@ In a **mixed** folder both kinds appear in one table, ordered numbered-files-fir
 episode and then undated recordings by timecode. Numbered files are *implicit anchors*:
 they hold their own number, and the undated run continues after them — four new
 recordings beside an existing E01–E03 become E04+, not a second E01. `per_episode`
-groups only the undated run. An explicit pick on a numbered file moves that one file and
+groups only the undated run — with one exception, the **fill**: when airings per episode is
+above 1 and the last numbered episode's group is short, the first recording after it
+completes that group rather than starting the next episode. A pair split across two rename
+batches (4a renamed first, 4b recorded later) comes out as E04, E04 instead of leaving 4b
+as E05. It is a guess — 4b may never have recorded — and the notes show which way it went,
+so a wrong guess is one pick. User decision, 2026-12-01. An explicit pick on a numbered file moves that one file and
 does not cascade through later numbered ones, since those carry their own numbers and
 renumbering a whole run off one pick would destroy deliberate gaps.
 
@@ -197,6 +202,18 @@ next row, hand-type this one) without adding a second dimension to the episode m
 `<Show Name> (<Year>) {id}` from all three inputs. Opt-in specifically so a typo in
 Show Name cannot silently rename a directory containing other seasons not visible on
 the page.
+
+**A second batch joins the first.** Rename the first few recordings of a season, and later
+ones that land in a fresh `Season YYYY` are planned into the same `Season <nn>` — and
+**numbered after what is already there**. `app.py` plans once to learn the target, and if
+that is an existing folder other than the one being browsed, lists it and plans again with
+its contents (`target_entries`), so where the target is stays decided in `core` alone. The
+target's numbered files for this season are implicit anchors, never renamed; other
+seasons' files misfiled there are ignored. The page says so ("Season 02 already has 7
+numbered file(s) for season 2 (E01-04); numbering continues after them") and the
+episode-group notes count them too, so they describe the whole season. Without this, the
+second batch restarted at E01: no name collides (the timecodes differ), so the plan read as
+valid with empty notes — a silent duplicate season.
 
 **Merging into another show folder (Phase 5).** The library holds duplicate show folders
 — a new recording lands under `Old Show (2026)` while the real show lives in

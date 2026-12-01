@@ -381,3 +381,96 @@ def test_a_merge_confirmed_as_a_move_cannot_execute_as_a_plain_move(client, lib)
     code, data = post(client, "/api/execute", path=str(season),
                       fingerprint=merged["fingerprint"])
     assert code == 409
+
+
+# ── A second batch joining a season that was already renamed ──────────────
+
+@pytest.fixture
+def batch(tmp_path):
+    """Season 02 already renamed in a first batch, which ended on 4a: 4b and
+    episode 5 recorded afterwards and are sitting in a fresh Season 2026."""
+    root = (tmp_path / "TV Shows").resolve()
+    s2 = root / "Show (2026)" / "Season 02"
+    s2.mkdir(parents=True)
+    done = [(1, "01"), (1, "02"), (2, "03"), (2, "04"), (3, "05"), (3, "06"), (4, "07")]
+    for ep, day in done:
+        (s2 / "Show (2026) - S02E{:02d} - 2026-06-{} 23 00 00.mp4".format(ep, day)).touch()
+    new = root / "Show (2026)" / "Season 2026"
+    new.mkdir()
+    for day in ("08", "09", "10"):
+        (new / "Show (2026) - 2026-06-{} 23 00 00.mp4".format(day)).touch()
+    return root, s2, new
+
+
+@pytest.fixture
+def batch_client(batch, tmp_path):
+    root = batch[0]
+    return create_app(Config(roots=[root], undo_dir=tmp_path / "undo")).test_client()
+
+
+def test_a_second_batch_continues_after_the_first(batch_client, batch):
+    _, _, new = batch
+    _, d = post(batch_client, "/api/plan", path=str(new), season=2)
+    assert [f["episode"] for f in d["files"]] == [5, 6, 7]
+    assert d["notes"][0].startswith("Season 02 already has 7 numbered file(s) for season 2")
+
+
+def test_a_pair_split_across_batches_is_completed_first(batch_client, batch):
+    """User decision (a): the first new recording is 4b, not 5a."""
+    _, _, new = batch
+    _, d = post(batch_client, "/api/plan", path=str(new), season=2, per_episode=2)
+    assert [f["episode"] for f in d["files"]] == [4, 5, 5]
+    assert d["notes"][1:] == ["Episodes 01-05 have 2 files each"]
+    assert d["ok"]
+
+
+def test_a_pick_still_overrides_the_continuation(batch_client, batch):
+    """When 4b never recorded, one pick on the first new file says so."""
+    _, _, new = batch
+    first = sorted(p.name for p in new.iterdir())[0]
+    _, d = post(batch_client, "/api/plan", path=str(new), season=2, per_episode=2,
+                anchors={first: 5})
+    assert [f["episode"] for f in d["files"]] == [5, 5, 6]
+    assert "Episode 04 has 1 file" not in d["notes"]   # 4a is numbered: not flagged
+
+
+def test_the_second_batch_executes_into_the_season_and_undoes(batch_client, batch):
+    _, s2, new = batch
+    body = dict(path=str(new), season=2, per_episode=2)
+    _, d = post(batch_client, "/api/plan", **body)
+    code, r = post(batch_client, "/api/execute", fingerprint=d["fingerprint"], **body)
+    assert code == 200 and r["ok"], r
+    assert sum("S02E04" in p.name for p in s2.iterdir()) == 2
+    assert not new.exists()
+    assert post(batch_client, "/api/undo", manifest=r["manifest"])[1]["ok"]
+    assert len(list(new.iterdir())) == 3
+
+
+def test_other_seasons_in_the_target_do_not_count(batch, tmp_path):
+    root, s2, new = batch
+    (s2 / "Show (2026) - S01E40 - misfiled.mp4").touch()
+    c = create_app(Config(roots=[root], undo_dir=tmp_path / "undo")).test_client()
+    _, d = post(c, "/api/plan", path=str(new), season=2)
+    assert [f["episode"] for f in d["files"]] == [5, 6, 7]
+
+
+def test_a_merge_batch_continues_after_the_destination_season(lib, tmp_path):
+    root, season = lib
+    # The destination's Season 01 holds E01; the merged recordings are season 1.
+    c = create_app(Config(roots=[root], undo_dir=tmp_path / "undo")).test_client()
+    _, d = post(c, "/api/plan", path=str(season), dest_show=NEW, season=1)
+    assert [f["episode"] for f in d["files"]] == [2, 3]
+
+
+def test_renaming_in_place_takes_no_second_pass(tmp_path):
+    """A folder already named for its season is its own target: its numbered
+    files are already in the plan, and must not be counted twice."""
+    root = (tmp_path / "TV Shows").resolve()
+    s1 = root / "Show (2026)" / "Season 01"
+    s1.mkdir(parents=True)
+    (s1 / "Show (2026) - S01E01 - 2026-06-01 23 00 00.mp4").touch()
+    (s1 / "Show (2026) - 2026-06-02 23 00 00.mp4").touch()
+    c = create_app(Config(roots=[root], undo_dir=tmp_path / "undo")).test_client()
+    _, d = post(c, "/api/plan", path=str(s1))
+    assert [f["episode"] for f in d["files"]] == [1, 2]
+    assert not any("already has" in n for n in d["notes"])

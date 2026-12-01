@@ -9,7 +9,7 @@ the operational facts that are not derivable from the code.
 ## Status
 
 Phases 1 through 4 are complete: **installed as `plex-renamer.service` on the VM and able
-to move real files.** 233 tests.
+to move real files.** 267 tests.
 
 Multi-episode support (`episodes_per_file`, see below) is deployed. `main` is pushed and
 `/opt/plex-renamer` matches `HEAD` byte for byte (checked by md5).
@@ -194,7 +194,7 @@ One pre-existing naming misfire is **fixed**; one remains. Neither was caught by
 
 | | |
 |---|---|
-| Tests | `.venv/bin/python -m pytest tests -q` (233 passing) |
+| Tests | `.venv/bin/python -m pytest tests -q` (267 passing) |
 | Push | `GIT_SSH_COMMAND='ssh -F ~/.ssh/config' git push` — remote uses the **`github-byuchino`** alias; `byuchino` is not this machine's default GitHub account |
 | VM | `ssh handbrake-vm` (`brian@192.168.254.206`), **Python 3.8.10** |
 | Roots | `/mnt/bama/volume1/TV Shows`, `/mnt/bama/volume1/Videos/KIKU` — both on the home NAS |

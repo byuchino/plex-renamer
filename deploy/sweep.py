@@ -10,8 +10,8 @@ Run it on the VM (the NAS roots are not mounted anywhere else):
     PYTHONPATH=. /opt/plex-renamer/venv/bin/python deploy/sweep.py \
         "/mnt/bama/volume1/TV Shows" "/mnt/bama/volume1/Videos/KIKU" > /tmp/sweep.txt
 
-Baseline as of 2026-08-17: 498 no-op, 56 proposing changes (1106 files), 49 with
-no renameable files.
+Baseline as of 2026-12-01: 502 no-op, 55 proposing changes (1094 files), 49 with
+no renameable files. The library drifts, so the counts do; the diff is the check.
 
 It drives /api/plan through the Flask test client, so it exercises the same
 derivation the page does — including the defaults, which is where a naming

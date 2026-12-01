@@ -11,9 +11,10 @@ the operational facts that are not derivable from the code.
 Phases 1 through 5 are complete: **installed as `plex-renamer.service` on the VM and able
 to move real files.** 299 tests.
 
-**Phase 5 (merge into another show folder, see below) is built but NOT yet deployed,
-and the real-library sweep has not yet been re-run against it.** Both need the VM; do them
-before calling it done.
+Phase 5 (merge into another show folder, see below) is deployed (2026-12-01). The sweep
+came back **byte-identical** against the pre-Phase-5 commit over all 606 season folders:
+502 no-op, 55 proposing changes (1094 files), 49 with no renameable files, 0 errors —
+the new baseline. `/opt/plex-renamer` matches `HEAD` by md5.
 
 Multi-episode support (`episodes_per_file`, see below) is deployed. `main` is pushed and
 `/opt/plex-renamer` matches `HEAD` byte for byte (checked by md5).
@@ -23,8 +24,8 @@ the tool's primary case.
 
 **Resume here — nothing is half-finished; these are choices, not chores:**
 
-1. **Deploy Phase 5 and sweep it** (above). Then, optionally, measure whether the NAS sync
-   treats a directory moved into a *different parent* as a rename — see the merge section.
+1. **Optional:** measure whether the NAS sync treats a directory moved into a *different
+   parent* as a rename — see the merge section. Worth doing before a large merge.
 2. **A decision only the user can make:** `Star Wars The Clone Wars` holds two complete
    copies of every season (see below). 125 renames whichever naming is chosen. It is a
    "which copy do you keep" call, not something this tool can settle.
@@ -305,8 +306,8 @@ episode will probably cost its watched flag; that is a known price.
   lives in the repo as `deploy/sweep.py` — copy the repo *and* a `git archive HEAD` export
   to `/tmp` on the VM, run both, `diff`. Needs `PYTHONPATH=.` and
   `/opt/plex-renamer/venv/bin/python`; the NAS roots are not mounted locally. Current
-  baseline over all 603 season folders: **498 no-op, 56 proposing changes (1106 files),
-  49 with no renameable files.** The absolute numbers are not the check — a byte-identical
+  baseline over all 606 season folders (2026-12-01): **502 no-op, 55 proposing changes
+  (1094 files), 49 with no renameable files.** The absolute numbers are not the check — a byte-identical
   diff against the pre-change code is.
 - **`os.access` is unusable on these NFS mounts — never permission-check with it.**
   DSM's NFSv4.1 export answers `access(2)` itself, and reports `W_OK` **false** for a

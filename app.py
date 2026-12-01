@@ -14,6 +14,7 @@ Targets Python 3.8 (the deployment VM).
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -112,6 +113,58 @@ def _str_or_none(value: Any) -> Optional[str]:
     return text or None
 
 
+def _root_of(cfg: Config, path: Path) -> Optional[Path]:
+    for root in cfg.roots:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            continue
+        return root
+    return None
+
+
+def _resolve_dest(cfg: Config, season_dir: Path,
+                  raw: Any) -> Optional[Path]:
+    """The destination show folder of a merge, or None for no merge.
+
+    It arrives as a bare folder NAME, not a path, and is only ever looked up
+    among the current show folder's siblings: every show in both libraries sits
+    directly under its root, so that is the whole set of sensible destinations,
+    and a name cannot climb out of it the way a path could. Resolved and
+    re-confined anyway, because a sibling can be a symlink.
+
+    Same root as the source, too. The two roots are separate NFS exports, so a
+    cross-root merge would fail with EXDEV halfway through; that is refused
+    here, by construction, before the page ever offers a Rename button.
+    """
+    name = _str_or_none(raw)
+    if name is None:
+        return None
+    if "/" in name or "\\" in name or "\0" in name or name in (".", ".."):
+        raise BadRequest("destination must be a show folder name, not a path")
+    show_dir = season_dir.parent
+    candidate = show_dir.parent / name
+    if not candidate.is_dir():
+        raise BadRequest("no show folder named {} next to {}".format(
+            name, show_dir.name))
+    try:
+        dest = resolve_within_roots(candidate, cfg.roots)
+    except OutsideRoots as e:
+        raise BadRequest(str(e))
+    if dest == show_dir:
+        return None
+    if dest.parent != show_dir.parent or _root_of(cfg, dest) != _root_of(cfg, show_dir):
+        raise BadRequest("{} is not a show folder in the same library".format(name))
+    return dest
+
+
+def _same_device(a: Path, b: Path) -> bool:
+    try:
+        return os.stat(str(a)).st_dev == os.stat(str(b)).st_dev
+    except OSError:
+        return False
+
+
 class BadRequest(Exception):
     """A request body that cannot be turned into a plan."""
 
@@ -138,7 +191,10 @@ def _plan_from_payload(cfg: Config,
         raise BadRequest("not a directory: {}".format(season_dir))
 
     entries = _dir_entries(season_dir)
-    defaults = core.derive_defaults(season_dir, entries)
+    dest = _resolve_dest(cfg, season_dir, payload.get("dest_show"))
+    dest_entries = ([p.name for p in _dir_entries(dest) if p.is_dir()]
+                    if dest is not None else [])
+    defaults = core.derive_defaults(season_dir, entries, dest)
 
     # Absent key -> use the value derived from the path. Present key -> use it,
     # including when it is empty (see _str_or_none).
@@ -174,10 +230,20 @@ def _plan_from_payload(cfg: Config,
     # rules and the wording. Asking for it when it does not apply is ignored
     # rather than refused — a page left open while the folder changed underneath
     # should quietly fall back to the move path, not fail to plan at all.
+    #
+    # For a merge, "the target exists" means the destination already has a
+    # folder for this season in ANY spelling — renaming onto 'Season 02' beside
+    # an existing 'Season 2' would split the season, so pick_season_dir decides.
+    if dest is not None:
+        target_exists = core.pick_season_dir(
+            dest, season, dest_entries).name in dest_entries
+    else:
+        target_exists = (season_dir.parent / core.season_dir_name(season)).exists()
     season_rename_ok, season_rename_why = core.season_rename_state(
-        season_dir.name, season,
-        (season_dir.parent / core.season_dir_name(season)).exists())
+        season_dir.name, season, target_exists, merging=dest is not None)
     rename_season_dir = bool(payload.get("rename_season_dir")) and season_rename_ok
+    # The destination keeps its own name; renaming it is not part of a merge.
+    rename_show_dir = bool(payload.get("rename_show_dir")) and dest is None
 
     plan = core.build_plan(
         season_dir=season_dir,
@@ -190,10 +256,22 @@ def _plan_from_payload(cfg: Config,
         anchors=anchors,
         per_episode=per_episode,
         episodes_per_file=episodes_per_file,
-        rename_show_dir=bool(payload.get("rename_show_dir")),
+        rename_show_dir=rename_show_dir,
         rename_season_dir=rename_season_dir,
         name_overrides=overrides,
+        dest_show_dir=dest,
+        dest_entries=dest_entries,
     )
+    # Hard refusal, never a copy: a rename across devices fails with EXDEV,
+    # and the fallback would be copying multi-GB recordings. Each root is one
+    # export today, so this is a guard for a mount appearing inside one later.
+    # An issue rather than a BadRequest so the page still shows the plan, and
+    # /api/execute refuses through the same path.
+    if dest is not None and not _same_device(season_dir, dest):
+        plan.issues.append(
+            "{} is on a different filesystem from {}; merging would mean "
+            "copying every file, so it is refused.".format(dest.name,
+                                                           season_dir.parent.name))
     # Everything in the folder that the plan does not move. Taken from the
     # listing rather than from plan.skipped because collect_files drops
     # subdirectories silently — and a subdirectory both keeps the rmdir from
@@ -217,9 +295,30 @@ def _plan_from_payload(cfg: Config,
         "moves_out": moves_out,
         # Mirrors plan_operations' rmdir condition exactly: year-fallback form,
         # files actually leaving, and nothing left behind to hold it open.
-        "source_removed": bool(defaults.season_dir_was_year and moves_out
-                               and plan.files and not leftovers),
+        # A merge removes an emptied source folder of any form.
+        "source_removed": bool((defaults.season_dir_was_year or dest is not None)
+                               and moves_out and plan.files and not leftovers),
     }
+
+    # The merge, described. Mirrors plan_operations: the show folder goes only
+    # if, once the season has left, nothing else is in it — including Synology's
+    # '@eaDir', which the browser hides but which would hold the folder open.
+    merge = None
+    if dest is not None:
+        season_leaves = rename_season_dir or folder_rename["source_removed"]
+        others = sorted(p.name for p in _dir_entries(season_dir.parent)
+                        if p != season_dir)
+        merge = {
+            "dest": dest.name,
+            "source": season_dir.parent.name,
+            "season_dir": plan.season_dir_target.name if not rename_season_dir
+                          else core.season_dir_name(season),
+            "season_dir_exists": (not rename_season_dir
+                                  and plan.season_dir_target.name in dest_entries),
+            "show_removed": bool(season_leaves and not others),
+            "show_others": others,
+        }
+    folder_rename["merge"] = merge
 
     inputs = {
         "show_name": show_name,
@@ -229,10 +328,11 @@ def _plan_from_payload(cfg: Config,
         "ident_source": ident_source,
         "per_episode": per_episode,
         "episodes_per_file": episodes_per_file,
-        "rename_show_dir": bool(payload.get("rename_show_dir")),
-        # The gated value, not the requested one, so the manifest records what
+        # Gated values, not the requested ones, so the manifest records what
         # the run actually did.
+        "rename_show_dir": rename_show_dir,
         "rename_season_dir": rename_season_dir,
+        "dest_show": dest.name if dest is not None else None,
     }
     return season_dir, defaults, inputs, plan, folder_rename
 
@@ -259,6 +359,10 @@ def _plan_response(cfg: Config, payload: Dict[str, Any]):
         # is ticked — the checkbox is unreadable if the name it offers only
         # appears after you have already agreed to it.
         "show_dir_current": season_dir.parent.name,
+        # Where the destination picker lists its candidates from: the show
+        # folder's siblings, via /api/browse. None when the show folder is a
+        # root itself, which leaves nothing to merge into.
+        "show_parent": _parent_within_roots(cfg, season_dir.parent),
         # Whether ticking the box would actually move the folder. A show folder
         # already carrying the right name makes the tick a no-op, and the Rename
         # button must not light up for a run with nothing in it.

@@ -202,6 +202,8 @@ def preflight(plan: core.Plan, roots: Sequence[Path]) -> List[str]:
         candidates.append(plan.season_dir_rename_to)
     if show_dir is not None:
         candidates.extend((show_dir, plan.show_dir_target))
+    if plan.dest_show_dir is not None:
+        candidates.extend((plan.dest_show_dir, plan.source_show_dir))
     for path in candidates:
         try:
             resolve_within_roots(path, roots)
@@ -244,6 +246,24 @@ def preflight(plan: core.Plan, roots: Sequence[Path]) -> List[str]:
         if not _writable(plan.season_dir_target.parent):
             problems.append("Cannot write to {}.".format(
                 plan.season_dir_target.parent))
+        # A merge moves the folder into a different show folder. Both ends have
+        # to be writable and on one filesystem — refused, never copied: the
+        # alternative to os.rename across devices is copying multi-GB files.
+        new_parent = plan.season_dir_rename_to.parent
+        if new_parent != plan.season_dir_target.parent:
+            if not new_parent.is_dir():
+                problems.append("{} is no longer there.".format(new_parent))
+            elif not _writable(new_parent):
+                problems.append("Cannot write to {}.".format(new_parent))
+            elif _device(new_parent) != _device(plan.season_dir_target):
+                problems.append(
+                    "{} and {} are on different filesystems; a rename between "
+                    "them is not possible.".format(plan.season_dir_target,
+                                                   new_parent))
+
+    if plan.dest_show_dir is not None and not plan.dest_show_dir.is_dir():
+        problems.append("The destination {} is no longer there.".format(
+            plan.dest_show_dir))
 
     if show_dir is not None:
         if plan.show_dir_target.exists():
@@ -283,10 +303,16 @@ def plan_operations(plan: core.Plan) -> List[Operation]:
     # fallback form is cleaned up: a real 'Season 1' emptied by a season change
     # is left in place, since an empty folder is harmless and removing one the
     # user did not ask about is not (README).
+    #
+    # A merge is the exception, and only for folders it empties: moving a
+    # season out of a show folder IS asking for it to go, and leaving an empty
+    # 'Season 1' behind would keep the duplicate show folder alive. Like every
+    # rmdir here, it only happens if the folder is empty when the op runs.
+    merging = plan.dest_show_dir is not None
     if plan.files:
         source_dir = plan.files[0].source.parent
         _, was_year = core.parse_season_dir(source_dir.name)
-        if was_year and dest is not None and dest != source_dir:
+        if (was_year or merging) and dest is not None and dest != source_dir:
             ops.append(Operation(op=OP_RMDIR, dst=str(source_dir)))
 
     # The season folder itself, when the cheap path was opted into. After the
@@ -297,6 +323,12 @@ def plan_operations(plan: core.Plan) -> List[Operation]:
         ops.append(Operation(op=OP_MOVE_SEASON_DIR,
                              src=str(plan.season_dir_target),
                              dst=str(plan.season_dir_rename_to)))
+
+    # The show folder a merge leaves behind, if the season was all it held.
+    # Last, after everything that could still be inside it has left; undo
+    # walks backwards, so it recreates this folder before anything returns.
+    if merging and plan.source_show_dir is not None:
+        ops.append(Operation(op=OP_RMDIR, dst=str(plan.source_show_dir)))
 
     show_dir = _show_dir_to_rename(plan)
     if show_dir is not None:
@@ -311,9 +343,10 @@ def _final_paths(plan: core.Plan, ops: Sequence[Operation]):
     show = season.parent if season is not None else None
     for op in ops:
         if op.op == OP_MOVE_SEASON_DIR:
-            # Renamed in place, so only the leaf changes; the show folder above
-            # it may still be renamed by a later op.
+            # Renamed in place, or into another show folder for a merge; the
+            # show folder above it may still be renamed by a later op.
             season = Path(op.dst)
+            show = season.parent
         elif op.op == OP_MOVE_DIR:
             show = Path(op.dst)
             if season is not None:

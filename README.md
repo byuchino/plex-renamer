@@ -185,6 +185,43 @@ next row, hand-type this one) without adding a second dimension to the episode m
 Show Name cannot silently rename a directory containing other seasons not visible on
 the page.
 
+**Merging into another show folder (Phase 5).** The library holds duplicate show folders
+— a new recording lands under `Old Show (2026)` while the real show lives in
+`Existing Show (2024) {tvdb-…}` beside it. "Merge into show folder" picks the destination
+from the current show folder's **siblings**, by name: every show in both roots sits
+directly under its root, so that is the whole set of sensible destinations, and a bare
+name cannot climb out of it the way a path could. The rules:
+
+- **The destination sets the naming.** Picking one re-derives show name, year and id from
+  the destination folder, and the files' own heads are *not* consulted — they carry the
+  name of the show being merged away. Typing still overrides.
+- **The destination keeps its name.** The show-folder rename does not apply and is hidden,
+  with the reason, for as long as a destination is picked.
+- **It lands in the destination's existing folder for that season, in whatever spelling**
+  (`core.pick_season_dir`): `Season 2` is reused rather than creating `Season 02` beside
+  it, for the same reason the folder-left-alone rule exists. Otherwise a new
+  `Season <nn>` is created.
+- **The season folder rename composes with it.** Ticked, a `Season YYYY` folder is renamed
+  in place and then moved whole into the destination as `Season <nn>` — one directory
+  move instead of a move per file. Offered only when the destination has no folder for
+  that season yet in any spelling.
+- **What a merge empties, it removes.** The source season folder (any form, not only
+  `Season YYYY` — moving a season out of a show is asking for it to go) and then the
+  source show folder, each only if it is empty when its turn comes. Anything left in it,
+  Synology's hidden `@eaDir` included, keeps it, and the page names what is holding it.
+  Undo recreates them before anything moves back.
+- **Same root and same filesystem, refused otherwise — never copied.** Same root holds by
+  construction (a sibling, re-resolved in case it is a symlink). Same `st_dev` is checked
+  when planning, as a plan issue, and again in pre-flight for both the file moves and the
+  folder move: the roots are separate NFS exports and `os.rename` across them is `EXDEV`,
+  where the only fallback would be copying multi-GB recordings.
+- **A merge has its own fingerprint.** Destination and source show folders are hashed
+  only when set, so every non-merge plan keeps the fingerprint it had before (pinned by a
+  test against the values `HEAD` produced).
+
+The manifest records `dest_show` in `inputs`; no new op type was needed — a merge is the
+existing `mkdir`/`move`/`move_season_dir`/`rmdir` ops pointed at another show folder.
+
 **Safety:**
 
 - Pre-flight validation of the whole set — duplicate targets, existing destinations,
@@ -291,6 +328,8 @@ the page reachable in one step from a headless browser.
 3. ✅ **Execute.** `execute.py`, undo manifest, confirmation dialog, plan hash.
 4. ✅ **Deploy and prove.** systemd unit on the VM, own venv, proven on scratch copies of
    real seasons in both roots. The watched-state test was dropped by decision, see above.
+5. ✅ **Destination show folders.** Merge a season into an existing sibling show folder,
+   same root and same `st_dev`, emptied source folders removed. See "Merging" above.
 
 ## Environment
 
@@ -356,7 +395,7 @@ previous version and go looking for a bug that is not there.
 
 ## Status
 
-**Phases 1 through 4 complete. Installed and running as a service; it can move files.**
+**Phases 1 through 5 complete. Installed and running as a service; it can move files.**
 
 The page browses the configured roots, derives all four inputs from the path (or from
 the files, see above), live re-plans on every edit, groups re-broadcasts via
@@ -391,6 +430,7 @@ alone, and adding the missing `(2008)` to the folder raises the churn from 125 r
 141 rather than settling it. That one is a duplicate-media decision, not a naming bug.
 Neither is new behaviour, and neither is caught by the 60-folder sweep.
 
-Phase 5 is next: destination show folders, for merging the duplicate show folders that
+Phase 5 is built: destination show folders, for merging the duplicate show folders that
 exist in the library — confined to the same root *and* the same `st_dev`, since the two
-roots are separate NFS exports and `os.rename` between them fails with `EXDEV`.
+roots are separate NFS exports and `os.rename` between them fails with `EXDEV`. See
+"Merging into another show folder" above.

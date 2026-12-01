@@ -129,7 +129,8 @@ def parse_season_dir(name: str) -> Tuple[Optional[int], bool]:
 
 
 def derive_defaults(season_dir: Path,
-                    entries: Optional[Sequence[Path]] = None) -> Defaults:
+                    entries: Optional[Sequence[Path]] = None,
+                    dest_show_dir: Optional[Path] = None) -> Defaults:
     """Everything the form should be pre-filled with.
 
     The show name and year come from the folder, EXCEPT when the folder holds
@@ -139,13 +140,18 @@ def derive_defaults(season_dir: Path,
     folder there would open the page proposing to rename all 84 files. The
     files are the thing being renamed, so they set the baseline; the folder is
     only a fallback. Typing the year in still applies it to everything.
+
+    With a destination show folder (a merge), the destination's name wins
+    outright and the files are not consulted: they carry the name of the show
+    being merged *away*, so letting them set the baseline would name the merged
+    files after the folder that is about to disappear.
     """
-    show_dir = season_dir.parent
+    show_dir = dest_show_dir or season_dir.parent
     show_name, year, ident, source = parse_show_dir(show_dir.name)
     season, was_year = parse_season_dir(season_dir.name)
 
     heads = set()
-    for p in entries or []:
+    for p in ([] if dest_show_dir is not None else (entries or [])):
         f = classify(p) if not p.is_dir() and p.suffix.lower() in VIDEO_SUFFIXES else None
         if f is not None and f.kind == EPISODIC:
             m = RE_EPISODIC.match(p.stem)
@@ -324,6 +330,11 @@ class Plan:
     # a rename within one directory and nothing crosses a boundary.
     season_dir_rename_to: Optional[Path] = None
     show_dir_target: Optional[Path] = None
+    # Set only for a merge: the existing show folder the season is moving into,
+    # and the show folder it is leaving. The emptied source folders are removed
+    # (execute.plan_operations), which is the point of a merge.
+    dest_show_dir: Optional[Path] = None
+    source_show_dir: Optional[Path] = None
     issues: List[str] = field(default_factory=list)
     # Non-blocking observations. Unlike issues, these never prevent a rename.
     notes: List[str] = field(default_factory=list)
@@ -350,6 +361,12 @@ class Plan:
         for d in (self.season_dir_target, self.season_dir_rename_to,
                   self.show_dir_target):
             h.update((str(d) if d else "").encode("utf-8")); h.update(b"\0")
+        # Only hashed when set, so every plan that is not a merge keeps the
+        # fingerprint it had before merges existed.
+        if self.dest_show_dir is not None:
+            h.update(b"merge\0")
+            for d in (self.dest_show_dir, self.source_show_dir):
+                h.update(str(d).encode("utf-8")); h.update(b"\0")
         return h.hexdigest()[:16]
 
 
@@ -393,9 +410,33 @@ def season_dir_name(season: int) -> str:
     return "Season {}".format(pad(season))
 
 
+def pick_season_dir(show_dir: Path, season: int,
+                    existing: Sequence[str]) -> Path:
+    """The season folder inside an existing show folder that a merge lands in.
+
+    An existing folder that already denotes the season is used as it is, in
+    whatever spelling the library has ('Season 1' and 'Season 01' are both
+    common here). Creating 'Season 01' beside an existing 'Season 1' would split
+    one season across two folders, which is the exact failure the folder-left-
+    alone rule in build_plan exists to prevent. An exact match on the name this
+    tool would create wins over a looser one.
+
+    Pure: `existing` is the destination's child names, supplied by app.py.
+    """
+    wanted = season_dir_name(season)
+    if wanted in existing:
+        return show_dir / wanted
+    for name in sorted(existing):
+        num, _ = parse_season_dir(name)
+        if num is not None and num == season:
+            return show_dir / name
+    return show_dir / wanted
+
+
 def season_rename_state(season_dir_name_: str,
                         season: int,
-                        target_exists: bool) -> Tuple[bool, str]:
+                        target_exists: bool,
+                        merging: bool = False) -> Tuple[bool, str]:
     """Whether the season folder may be renamed instead of emptied, and why not.
 
     Pure by design: `target_exists` arrives as an argument rather than being
@@ -406,10 +447,15 @@ def season_rename_state(season_dir_name_: str,
     The reason is shown in place of the hidden checkbox. A control that is inert
     on most folders trains the eye to skip it; a sentence saying which condition
     failed is the part that was actually worth showing.
+
+    With `merging`, the rename also moves the folder into the destination show
+    folder, and `target_exists` means the destination already holds a folder
+    for this season. The rules are otherwise the same — in particular only the
+    year-fallback form is ever moved whole.
     """
     current, was_year = parse_season_dir(season_dir_name_)
     target = season_dir_name(season)
-    if current is not None and current == season:
+    if current is not None and current == season and not merging:
         return False, ("Files are renamed where they are — no folder move is "
                        "involved, so there is nothing to make cheaper.")
     if not was_year:
@@ -417,6 +463,10 @@ def season_rename_state(season_dir_name_: str,
                        "a folder you did not ask about.".format(
                            YEAR_FALLBACK_EXAMPLE, season_dir_name_))
     if target_exists:
+        if merging:
+            return False, ("The destination already has a folder for season {}, "
+                           "so this folder cannot be renamed onto it. Files move "
+                           "into it instead.".format(season))
         return False, ("'{}' already exists, so this folder cannot be renamed "
                        "onto it. Files move into it instead.".format(target))
     return True, ""
@@ -556,7 +606,9 @@ def build_plan(season_dir: Path,
                episodes_per_file: int = 1,
                rename_show_dir: bool = False,
                rename_season_dir: bool = False,
-               name_overrides: Optional[Dict[str, str]] = None) -> Plan:
+               name_overrides: Optional[Dict[str, str]] = None,
+               dest_show_dir: Optional[Path] = None,
+               dest_entries: Sequence[str] = ()) -> Plan:
     """The whole proposal, as data. Reads nothing from disk except the listing
     it is given, so it is fully testable without a media library.
 
@@ -564,9 +616,24 @@ def build_plan(season_dir: Path,
     rows the user edited directly. Overridden rows are validated and collision
     checked exactly like derived ones — the override changes what the name is,
     never whether it is checked.
+
+    dest_show_dir merges this season into an existing show folder instead of
+    keeping it where it is; dest_entries is that folder's child names, so the
+    season folder it lands in can be an existing one (pick_season_dir). The
+    destination keeps its own name, so rename_show_dir does not apply and is
+    ignored. Confinement and same-filesystem checks are app.py's and
+    execute.py's: they need the disk.
     """
     plan = Plan()
     files, plan.skipped = collect_files(entries)
+
+    if dest_show_dir is not None and dest_show_dir == season_dir.parent:
+        dest_show_dir = None          # "merge into itself" is no merge at all
+    if dest_show_dir is not None:
+        return _build_merge_plan(plan, files, season_dir, dest_show_dir,
+                                 dest_entries, show_name, year, season, anchors,
+                                 per_episode, episodes_per_file,
+                                 rename_season_dir, name_overrides)
 
     show_dir = season_dir.parent
     # Files move into a correctly-named season folder rather than the folder
@@ -596,6 +663,49 @@ def build_plan(season_dir: Path,
         plan.show_dir_target = show_dir.parent / build_show_dir_name(
             show_name, year, ident, ident_source)
 
+    _plan_files(plan, files, show_name, year, season, anchors, per_episode,
+                episodes_per_file, name_overrides)
+    return plan
+
+
+def _build_merge_plan(plan: Plan, files: List[SourceFile], season_dir: Path,
+                      dest_show_dir: Path, dest_entries: Sequence[str],
+                      show_name: str, year: Optional[str], season: int,
+                      anchors: Optional[Dict[str, int]], per_episode: int,
+                      episodes_per_file: int, rename_season_dir: bool,
+                      name_overrides: Optional[Dict[str, str]]) -> Plan:
+    """build_plan for a merge into an existing show folder.
+
+    Two shapes, mirroring the non-merge ones:
+
+    * **Move** (default): files move into the destination's folder for this
+      season — an existing one in whatever spelling, or a new one.
+    * **Folder rename** (opt-in, year-fallback folders only, and only when the
+      destination has no folder for this season yet): files are renamed in
+      place, then the whole folder is moved into the destination under its
+      season name. Same gating as the in-place rename; app.py decides it.
+    """
+    plan.dest_show_dir = dest_show_dir
+    plan.source_show_dir = season_dir.parent
+    _, was_year = parse_season_dir(season_dir.name)
+    if rename_season_dir and was_year:
+        plan.season_dir_target = season_dir
+        plan.season_dir_rename_to = dest_show_dir / season_dir_name(season)
+    else:
+        plan.season_dir_target = pick_season_dir(dest_show_dir, season,
+                                                 dest_entries)
+    _plan_files(plan, files, show_name, year, season, anchors, per_episode,
+                episodes_per_file, name_overrides)
+    return plan
+
+
+def _plan_files(plan: Plan, files: List[SourceFile], show_name: str,
+                year: Optional[str], season: int,
+                anchors: Optional[Dict[str, int]], per_episode: int,
+                episodes_per_file: int,
+                name_overrides: Optional[Dict[str, str]]) -> None:
+    """The per-file half of build_plan, shared by the merge and non-merge
+    shapes: they differ only in where the season folder is."""
     if not show_name.strip():
         plan.issues.append("Show name is empty.")
     if season < 0:
@@ -641,7 +751,6 @@ def build_plan(season_dir: Path,
                 pad(bad), pad(season)))
 
     _check_collisions(plan)
-    return plan
 
 
 # Parking name for a rename cycle. Kept in the same directory as the file it

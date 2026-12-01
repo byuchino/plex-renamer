@@ -8,8 +8,12 @@ the operational facts that are not derivable from the code.
 
 ## Status
 
-Phases 1 through 4 are complete: **installed as `plex-renamer.service` on the VM and able
-to move real files.** 267 tests.
+Phases 1 through 5 are complete: **installed as `plex-renamer.service` on the VM and able
+to move real files.** 299 tests.
+
+**Phase 5 (merge into another show folder, see below) is built but NOT yet deployed,
+and the real-library sweep has not yet been re-run against it.** Both need the VM; do them
+before calling it done.
 
 Multi-episode support (`episodes_per_file`, see below) is deployed. `main` is pushed and
 `/opt/plex-renamer` matches `HEAD` byte for byte (checked by md5).
@@ -19,11 +23,8 @@ the tool's primary case.
 
 **Resume here — nothing is half-finished; these are choices, not chores:**
 
-1. **Phase 5, the next build:** destination show folders, so the duplicate show folders in
-   the library can be merged. Pick an existing destination *show* folder by browsing;
-   confine to the same root **and** the same `st_dev` (the roots are separate NFS exports,
-   so cross-root is `EXDEV`); hard-refuse cross-device rather than silently copying
-   multi-GB files. Season subfolder still derived as it is today.
+1. **Deploy Phase 5 and sweep it** (above). Then, optionally, measure whether the NAS sync
+   treats a directory moved into a *different parent* as a rename — see the merge section.
 2. **A decision only the user can make:** `Star Wars The Clone Wars` holds two complete
    copies of every season (see below). 125 renames whichever naming is chosen. It is a
    "which copy do you keep" call, not something this tool can settle.
@@ -131,6 +132,44 @@ defaulted off. Facts worth not rediscovering:
 - **The sweep came back byte-identical** against `HEAD` over all 603 season folders
   (499 no-op, 55 proposing changes, 49 with no renameable files). Inert unless opted into.
 
+## Merging into another show folder (Phase 5, built 2026-12-01)
+
+"Merge into show folder" moves a season into an existing **sibling** show folder. README has
+the rules; the facts worth not rediscovering:
+
+- **The destination is a bare folder name, never a path**, resolved as
+  `show_dir.parent / name` and re-confined (a sibling can be a symlink — tested with one
+  pointing into the other root). Checked on the VM 2026-12-01: every show folder in both
+  roots sits directly under its root, each root is one `st_dev` (59 and 62), so siblings
+  are the complete set of destinations and same-root holds by construction.
+- **The candidate list comes from `/api/browse` on `show_parent`**, not a new endpoint, so
+  confinement is the navigation code path. `/api/browse` skips per-child counts above 40
+  children, so listing a 203-show root is one listing.
+- **Picking a destination re-derives name/year/id from it** by *omitting* those keys from
+  the payload (absent = derive). The files' agreed head is deliberately ignored in a merge:
+  it is the old show's name. `derive_defaults(..., dest_show_dir)`.
+- **What a merge empties, it removes — any season-folder form, then the show folder.** This
+  widens the settled "only an emptied `Season YYYY` is removed" rule **for merges only**:
+  outside a merge an emptied `Season 1` still stays. Without it the duplicate show folder
+  never dies. `@eaDir` holds a folder open and the page names it.
+- **`pick_season_dir` reuses an existing season folder in any spelling** and gates the
+  folder-rename path the same way (`Season 2` present → no rename onto `Season 02`). The
+  non-merge path does **not** do this — it still only looks at the browsed folder itself —
+  and was left alone deliberately to keep the sweep byte-identical.
+- **Non-merge fingerprints are pinned** to the values `HEAD` produced before Phase 5
+  (`test_non_merge_fingerprints_are_unchanged_by_phase_5`), so a page left open across the
+  deploy still executes. Merge fields are hashed only when set.
+- **Cross-device is checked twice**: a plan issue in `app.py` (`_same_device`), and in
+  pre-flight for the folder move as well as the file moves. Never a copy.
+- **The NAS sync cost of a merge's folder rename is unmeasured.** Renaming a directory *in
+  place* measured as a true rename (inode preserved); moving one into a **different parent**
+  was never probed and may re-upload like a cross-directory file move. Measure with the
+  same 64 MB probe method before a large merge if the tunnel matters.
+- **Verified in a real browser** (local headless Chrome against a scratch library, not the
+  VM): pick → inputs re-derive, season 2 → `Season 02` "created new", tick rename → folder
+  moves, `Old Show` removed, `Season 01` untouched; undo from the result dialog restored the
+  original tree exactly.
+
 ## The advisory tail check (added 2026-08-17)
 
 `check_override` returns `(issues, warnings)`. The warning fires when a hand-typed name
@@ -165,7 +204,7 @@ does not contain the source's `tail_raw`.
   can never fail a run: the files are already moved by the time it runs.
 
 Phase 4 is deploy (`/opt/plex-renamer`, `/etc/plex-renamer/config.ini`, systemd unit,
-port 8101) and proving it on a scratch copy first. Phase 5 is destination show folders,
+port 8101) and proving it on a scratch copy first. Phase 5 (built) is destination show folders,
 confined to the same root *and* same `st_dev`.
 
 ## Before the first real run
@@ -194,7 +233,7 @@ One pre-existing naming misfire is **fixed**; one remains. Neither was caught by
 
 | | |
 |---|---|
-| Tests | `.venv/bin/python -m pytest tests -q` (267 passing) |
+| Tests | `.venv/bin/python -m pytest tests -q` (299 passing) |
 | Push | `GIT_SSH_COMMAND='ssh -F ~/.ssh/config' git push` — remote uses the **`github-byuchino`** alias; `byuchino` is not this machine's default GitHub account |
 | VM | `ssh handbrake-vm` (`brian@192.168.254.206`), **Python 3.8.10** |
 | Roots | `/mnt/bama/volume1/TV Shows`, `/mnt/bama/volume1/Videos/KIKU` — both on the home NAS |

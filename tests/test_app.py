@@ -103,6 +103,7 @@ def test_plan_with_only_a_path_derives_every_default(client, library):
         "episodes_per_file": 1,
         "rename_show_dir": False,
         "rename_season_dir": False,        # opt-in, and off unless asked for
+        "dest_show": None,                 # no merge unless one is picked
     }
     assert data["season_dir_was_year"] is True
     assert data["ok"] is True

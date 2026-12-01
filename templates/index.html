@@ -71,6 +71,8 @@
   .radios { display: flex; gap: 10px; align-items: center; height: 31px; font-size: 13px; }
   .radios label { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--text); display: flex; gap: 4px; align-items: center; }
   .checkrow { display: flex; gap: 8px; align-items: center; padding: 0 14px 12px; font-size: 13px; color: var(--muted); }
+  .destrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 14px 12px; font-size: 13px; color: var(--muted); }
+  .destrow input { flex: 1 1 320px; min-width: 0; }
 
   /* Table */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -248,7 +250,17 @@
         <input type="number" id="f-epf" min="1" step="1" value="1">
       </div>
     </div>
-    <div class="checkrow">
+    <!-- Phase 5. A bare folder NAME, chosen from this show folder's siblings:
+         every show sits directly under its root, so that is the whole set of
+         sensible destinations, and a name cannot climb out of it. -->
+    <div class="destrow" id="dest-row" style="display:none">
+      <label for="f-dest">Merge into show folder</label>
+      <input type="text" id="f-dest" list="dest-list" autocomplete="off"
+             placeholder="(none &mdash; stays in this show folder)">
+      <datalist id="dest-list"></datalist>
+      <span class="note" id="dest-hint"></span>
+    </div>
+    <div class="checkrow" id="renamedir-row">
       <input type="checkbox" id="f-renamedir">
       <label for="f-renamedir">Also rename the show folder <span class="mono" id="showdir-preview">—</span></label>
     </div>
@@ -344,6 +356,9 @@ const state = {
   files: [],          // source_name order, as last returned by the server
   anchors: {},        // source_name -> episode number
   overrides: {},      // source_name -> hand-typed target name
+  dest: null,         // merge destination: a sibling show folder's name
+  destParent: null,   // the folder destNames was listed from
+  destNames: [],      // candidate destinations: the show folder's siblings
   modalFor: null,
   lastPlan: null,     // the plan the confirmation dialog is built from
   manifest: null,     // undo manifest of the run just executed
@@ -445,6 +460,8 @@ async function browse(path) {
     state.path = data.path;
     state.anchors = {};
     state.overrides = {};
+    state.dest = null;
+    document.getElementById("f-dest").value = "";
     document.getElementById("planner").style.display = "";
     plan({ path: data.path });   // no overrides: server derives every default
   } else {
@@ -515,6 +532,7 @@ function currentPayload() {
     episodes_per_file: document.getElementById("f-epf").value,
     rename_show_dir: document.getElementById("f-renamedir").checked,
     rename_season_dir: document.getElementById("f-renameseason").checked,
+    dest_show: state.dest || "",
     anchors: state.anchors,
     name_overrides: state.overrides,
   };
@@ -536,6 +554,52 @@ async function plan(payload) {
 
 const replan = debounce(function () { plan(currentPayload()); }, 250);
 
+// Picking (or clearing) a destination re-derives the naming inputs from it:
+// leaving the keys out is how /api/plan is told "derive this", and the files
+// being merged should be named after the show they are joining.
+function replanRederived() {
+  const p = currentPayload();
+  delete p.show_name; delete p.year; delete p.ident; delete p.ident_source;
+  plan(p);
+}
+
+function onDestInput() {
+  const v = document.getElementById("f-dest").value.trim();
+  const hint = document.getElementById("dest-hint");
+  if (v === "" || state.destNames.indexOf(v) !== -1) {
+    hint.textContent = "";
+    if ((v || null) !== state.dest) {
+      state.dest = v || null;
+      replanRederived();
+    }
+  } else {
+    // Mid-typing, or a name that is not a show folder here. Nothing is sent
+    // until it matches: the server would refuse it anyway.
+    hint.textContent = "not a show folder in this library";
+  }
+}
+
+// Candidates are the show folder's siblings, listed through /api/browse so
+// confinement is the same code path as navigation. Fetched once per library.
+async function loadDestNames(parent, current) {
+  if (parent === state.destParent) return;
+  state.destParent = parent;
+  state.destNames = [];
+  if (!parent) return;
+  try {
+    const res = await fetch("/api/browse?path=" + encodeURIComponent(parent));
+    const d = await res.json();
+    if (d.error || state.destParent !== parent) return;
+    state.destNames = d.dirs.map(function (x) { return x.name; })
+      .filter(function (n) { return n !== current; });
+  } catch (e) {
+    return;
+  }
+  document.getElementById("dest-list").innerHTML = state.destNames.map(function (n) {
+    return '<option value="' + esc(n) + '">';
+  }).join("");
+}
+
 // What this run does to the folders, stated in full whether or not the season
 // rename is ticked — the checkbox is only readable as a comparison, and the
 // sentence that makes someone tick it is the one about what gets left behind.
@@ -547,6 +611,32 @@ function consequence(data, fr) {
   const mono = function (s) { return "<span class='mono'>" + esc(s) + "</span>"; };
   const names = (fr.leftovers || []).map(mono).join(", ");
   const verb = (fr.leftovers || []).length === 1 ? "moves" : "move";
+
+  const m = fr.merge;
+  if (m) {
+    let s;
+    if (data.season_dir_rename_to) {
+      s = mono(fr.from) + " moves into " + mono(m.dest) + " as " +
+        mono(m.season_dir) + "; files are renamed inside it." +
+        (names ? " " + names + " " + verb + " with the folder." : "");
+    } else {
+      s = "Files move into " + mono(m.dest + "/" + m.season_dir) +
+        (m.season_dir_exists ? ", which already exists." : ", created new.");
+      if (fr.source_removed) {
+        s += " " + mono(fr.from) + " is removed.";
+      } else if (names) {
+        s += " " + mono(fr.from) + " stays, holding " + names + ".";
+      }
+    }
+    // The show folder goes only when nothing else is in it. Saying which
+    // things keep it is what makes "why is the duplicate still there" obvious.
+    const seasonStays = !data.season_dir_rename_to && !fr.source_removed;
+    const holding = (m.show_others || []).concat(seasonStays ? [fr.from] : []);
+    s += m.show_removed
+      ? " " + mono(m.source) + " is then empty and is removed."
+      : " " + mono(m.source) + " stays, holding " + holding.map(mono).join(", ") + ".";
+    return s;
+  }
 
   if (data.season_dir_rename_to) {
     return mono(fr.from) + " is renamed to " + mono(fr.to) +
@@ -592,6 +682,18 @@ function render(data) {
   fill("f-per", data.inputs.per_episode);
   fill("f-epf", data.inputs.episodes_per_file);
   document.getElementById("f-renamedir").checked = data.inputs.rename_show_dir;
+  fill("f-dest", data.inputs.dest_show || "");
+  state.dest = data.inputs.dest_show || null;
+  document.getElementById("dest-row").style.display = data.show_parent ? "" : "none";
+  loadDestNames(data.show_parent, data.show_dir_current);
+  // Hidden, with the reason, while merging: the destination keeps its name.
+  document.getElementById("renamedir-row").style.display = data.inputs.dest_show ? "none" : "";
+  if (data.inputs.dest_show) {
+    document.getElementById("dest-hint").textContent =
+      "the destination keeps its own name; the naming inputs follow it";
+  } else if (document.getElementById("dest-hint").textContent.indexOf("destination keeps") === 0) {
+    document.getElementById("dest-hint").textContent = "";
+  }
   const radio = document.querySelector('input[name=idsrc][value="' + data.inputs.ident_source + '"]');
   if (radio) radio.checked = true;
 
@@ -608,7 +710,8 @@ function render(data) {
   why.style.display = (!fr.available && fr.reason) ? "" : "none";
   why.textContent = fr.reason || "";
   document.getElementById("seasonrename-preview").innerHTML =
-    "<b>" + esc(fr.from || "") + "</b> &rarr; <b>" + esc(fr.to || "") + "</b>";
+    "<b>" + esc(fr.from || "") + "</b> &rarr; <b>" +
+    esc(fr.merge ? fr.merge.dest + "/" + (fr.to || "") : (fr.to || "")) + "</b>";
   document.getElementById("dest-line").innerHTML =
     consequence(data, fr) +
     (data.season_dir_was_year
@@ -687,7 +790,8 @@ function render(data) {
   // the server returned it so the fingerprint sent back is the one the user
   // was actually looking at.
   state.lastPlan = data;
-  const actionable = data.ok && (data.move_count > 0 || data.show_dir_changes);
+  const actionable = data.ok && (data.move_count > 0 || data.show_dir_changes ||
+                                 !!data.season_dir_rename_to);
   const btn = document.getElementById("rename-btn");
   btn.disabled = !actionable;
   btn.title = data.ok
@@ -756,10 +860,22 @@ function openConfirm() {
   let banner = "<div><b>" + changing.length + "</b> file(s) will be renamed " +
                (renaming ? "inside " : "into ") +
                "<span class='mono'>" + esc(dest) + "</span>.</div>";
+  const m = fr.merge;
   if (renaming) {
-    banner += "<div>The season folder itself will be renamed: <span class='mono'>" +
-              esc(fr.from) + "</span> &rarr; <span class='mono'>" + esc(fr.to) +
-              "</span>.</div>";
+    banner += m
+      ? "<div>The season folder itself will be moved into <span class='mono'>" +
+        esc(m.dest) + "</span>: <span class='mono'>" + esc(fr.from) +
+        "</span> &rarr; <span class='mono'>" + esc(fr.to) + "</span>.</div>"
+      : "<div>The season folder itself will be renamed: <span class='mono'>" +
+        esc(fr.from) + "</span> &rarr; <span class='mono'>" + esc(fr.to) +
+        "</span>.</div>";
+  }
+  if (m) {
+    banner += "<div>Merging into <span class='mono'>" + esc(m.dest) + "</span>. " +
+      (m.show_removed
+        ? "<span class='mono'>" + esc(m.source) + "</span> is removed once it is empty."
+        : "<span class='mono'>" + esc(m.source) + "</span> stays &mdash; other things are still in it.") +
+      "</div>";
   }
   if (data.show_dir_changes) {
     banner += "<div>The show folder will be renamed to <span class='mono'>" +
@@ -984,6 +1100,7 @@ async function loadRunDetail(run) {
   if (inp.per_episode && inp.per_episode > 1) bits.push(inp.per_episode + " airings/episode");
   if (inp.episodes_per_file && inp.episodes_per_file > 1) bits.push(inp.episodes_per_file + " episodes/file");
   if (inp.rename_show_dir) bits.push("show folder renamed");
+  if (inp.dest_show) bits.push("merged into " + inp.dest_show);
 
   box.innerHTML =
     '<div class="pad note">' + esc(d.season_dir || "") +
@@ -1012,11 +1129,16 @@ async function loadRunDetail(run) {
 });
 document.querySelectorAll('input[name=idsrc]').forEach(function (r) { r.onchange = replan; });
 document.getElementById("f-renamedir").onchange = replan;
+document.getElementById("f-dest").oninput = onDestInput;
+document.getElementById("f-dest").onchange = onDestInput;
 document.getElementById("f-renameseason").onchange = replan;
 document.getElementById("dir-filter").oninput = renderDirs;
 document.getElementById("reset-btn").onclick = function () {
   state.anchors = {};
   state.overrides = {};
+  state.dest = null;
+  document.getElementById("f-dest").value = "";
+  document.getElementById("dest-hint").textContent = "";
   plan({ path: state.path });
 };
 document.getElementById("modal-ok").onclick = function () {
